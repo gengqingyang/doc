@@ -1,0 +1,241 @@
+{
+  "main": {
+    "id": "e3a2e963d7a189b2",
+    "type": "split",
+    "children": [
+      {
+        "id": "8b0642a45a13412a",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "9cea74eb515dbf13",
+            "type": "leaf",
+            "state": {
+              "type": "markdown",
+              "state": {
+                "file": "策略通用方案/问题.md",
+                "mode": "source",
+                "source": false
+              },
+              "icon": "lucide-file",
+              "title": "问题"
+            }
+          },
+          {
+            "id": "c776747594a8cb95",
+            "type": "leaf",
+            "state": {
+              "type": "markdown",
+              "state": {
+                "file": "周工作事项.md",
+                "mode": "source",
+                "source": false
+              },
+              "icon": "lucide-file",
+              "title": "周工作事项"
+            }
+          },
+          {
+            "id": "0f3d5bef73afec6c",
+            "type": "leaf",
+            "state": {
+              "type": "markdown",
+              "state": {
+                "file": "常用命令.md",
+                "mode": "source",
+                "source": false
+              },
+              "icon": "lucide-file",
+              "title": "常用命令"
+            }
+          }
+        ],
+        "currentTab": 2
+      }
+    ],
+    "direction": "vertical"
+  },
+  "left": {
+    "id": "584af5f7b1961bff",
+    "type": "split",
+    "children": [
+      {
+        "id": "396bc1c5e7e48a5a",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "51c0bbe898d43625",
+            "type": "leaf",
+            "state": {
+              "type": "file-explorer",
+              "state": {
+                "sortOrder": "alphabetical",
+                "autoReveal": false
+              },
+              "icon": "lucide-folder-closed",
+              "title": "文件列表"
+            }
+          },
+          {
+            "id": "7b33f442473f4fce",
+            "type": "leaf",
+            "state": {
+              "type": "search",
+              "state": {
+                "query": "",
+                "matchingCase": false,
+                "explainSearch": false,
+                "collapseAll": false,
+                "extraContext": false,
+                "sortOrder": "alphabetical"
+              },
+              "icon": "lucide-search",
+              "title": "搜索"
+            }
+          },
+          {
+            "id": "9ccb1e787c89bf76",
+            "type": "leaf",
+            "state": {
+              "type": "bookmarks",
+              "state": {},
+              "icon": "lucide-bookmark",
+              "title": "书签"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "horizontal",
+    "width": 263.5
+  },
+  "right": {
+    "id": "87197135f8222e41",
+    "type": "split",
+    "children": [
+      {
+        "id": "adbe869178bd7e12",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "e1656c78500237da",
+            "type": "leaf",
+            "state": {
+              "type": "backlink",
+              "state": {
+                "file": "周工作事项.md",
+                "collapseAll": false,
+                "extraContext": false,
+                "sortOrder": "alphabetical",
+                "showSearch": false,
+                "searchQuery": "",
+                "backlinkCollapsed": false,
+                "unlinkedCollapsed": true
+              },
+              "icon": "links-coming-in",
+              "title": "周工作事项 的反向链接列表"
+            }
+          },
+          {
+            "id": "f3a235152e7cbb51",
+            "type": "leaf",
+            "state": {
+              "type": "outgoing-link",
+              "state": {
+                "file": "周工作事项.md",
+                "linksCollapsed": false,
+                "unlinkedCollapsed": true
+              },
+              "icon": "links-going-out",
+              "title": "周工作事项 的出链列表"
+            }
+          },
+          {
+            "id": "3ee4b4a8ee5d4623",
+            "type": "leaf",
+            "state": {
+              "type": "tag",
+              "state": {
+                "sortOrder": "frequency",
+                "useHierarchy": true,
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-tags",
+              "title": "标签"
+            }
+          },
+          {
+            "id": "3c8df7823b0b2255",
+            "type": "leaf",
+            "state": {
+              "type": "outline",
+              "state": {
+                "file": "周工作事项.md",
+                "followCursor": false,
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-list",
+              "title": "周工作事项 的大纲"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "horizontal",
+    "width": 300,
+    "collapsed": true
+  },
+  "left-ribbon": {
+    "hiddenItems": {
+      "bases:创建新数据库": false,
+      "switcher:打开快速切换": false,
+      "graph:查看关系图谱": false,
+      "canvas:新建白板": false,
+      "daily-notes:打开/创建今天的日记": false,
+      "templates:插入模板": false,
+      "command-palette:打开命令面板": false
+    }
+  },
+  "active": "0f3d5bef73afec6c",
+  "lastOpenFiles": [
+    "周工作事项.md",
+    "策略通用方案/问题.md",
+    "绩效总结/2025上半年绩效总结.md",
+    "容器v4/装机配置.md",
+    "容器v4/支持业务.md",
+    "容器v4/接入问题.md",
+    "Pasted image 20250704113127.png",
+    "VPN.md",
+    "常用命令.md",
+    "绩效总结",
+    "nextipk.md",
+    "字节0跑设备归因分析.pdf",
+    "容器v4",
+    "字节0跑重启全量后分析（点播）.pdf",
+    "net类型.md",
+    "字节/字节业务.md",
+    "字节/字节数据需求.md",
+    "字节/字节0跑设备归因分析.md",
+    "策略通用方案",
+    "字节/字节0跑重启全量后分析（点播）.md",
+    "字节/字节0跑重启策略.md",
+    "Pasted image 20230808145945.png",
+    "字节/image/Pasted image 20230808160934.png",
+    "字节/image/Pasted image 20230808160926.png",
+    "字节/image/Pasted image 20230808160719.png",
+    "字节/image/Pasted image 20230808154047.png",
+    "字节/image/Pasted image 20230808152708.png",
+    "字节/image/Pasted image 20230808152644.png",
+    "字节/image/Pasted image 20230808152602.png",
+    "字节/image/Pasted image 20230808152308.png",
+    "腾讯/腾讯设备磁盘和网络异常自动重置.md",
+    "腾讯/image",
+    "字节/image",
+    "b站",
+    "爱奇艺",
+    "快手",
+    "未命名.canvas"
+  ]
+}

@@ -1,0 +1,26 @@
+0低跑策略
+1、效果监控
+
+矫正策略：
+1、带宽矫正效果
+2、带宽矫正进度
+
+数据监控：
+
+选点配置调整：
+1、review 执行情况
+
+业务问题处理
+1、字节x86设备反复掉0分析
+2、OES 低跑分析
+3、策略开发
+
+
+腾挪id 527 6.7号混跑腾挪直播  535  537 XRVDSHSA60WGW3QD
+
+XRVDBG9F1A2NCTWV
+XRVDAWSYK8O0HVUP
+XRVDWK23U2XKMCMN
+XRVD1IZ47BVUFMOU
+XRVDMP348ZSO9WS7
+XRVDM5E9QPJ4GFJ5
