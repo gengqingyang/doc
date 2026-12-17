@@ -1,27 +1,27 @@
 #!/bin/bash
-# version:2026.12.16
-# 同次采集共用 ext_info.report_id，Host 汇总采集与发送结果。
+# version:2026.12.17.1
+# 同次采集共用 ext_info.rid，Host 汇总采集与发送结果。
 # 2023.12.18 更新支持云主机硬件采集。
 # 2024.2.22  解决在debian系统运行时出现的语法错误。
 # 2024.6.20  兼容x86系统，主机名使用hostname或sn.
 # 2026.11.23 资产管理改造：
-#   1. 新增采集类型：Board(主板) BMC PSU(电源) GPU(GPU/加速卡)，云主机补充CPU
+#   1. 新增采集类型：Board(主板) BMC GPU(GPU/加速卡)，云主机补充CPU
 #   2. 硬盘补充：接口/尺寸/转速/健康度/固件/通电时长/剩余寿命/温度/槽位；支持 eMMC、HP Smart Array、
 #      RAID 卡之外的板载盘、MegaCli 不支持的新 MegaRAID 卡(smartctl --scan 兜底)
 #   3. 内存补充：频率/槽位/Rank；网卡补充：驱动/固件/PCI地址/链路状态/当前速率/IP
 #   4. 日志字段顺序与表 o_edge_server_base_info_v2 字段顺序一致；保留旧的 8 个字段位置，修正网卡等字段的取值，
 #      新字段依次追加在后面；HTTP 上报保留旧 key，新字段 key 与表字段英文名一致
-#   5. 新增端口模块(按 ethtool -m 分为 Optic光模块 / AOC线 / DAC线，含 DDM 收发光功率/温度/告警)，整机功耗写入 Host 的 ext_info
+#   5. 端口模块按 ethtool -m 分为 Optic光模块 / AOC线 / DAC线，保留 DDM 告警与健康状态
 #   6. 修复：raid 卡判断 -N 写错、smartctl 漏 -d、网卡最大速率按字符串排序、100Mb 判断用错变量、
 #      IPv6 运营商判断永远不命中、lscpu 新版本缩进导致 Socket 取不到、内存 dmidecode 新版本多个 Size 行导致漏采 等
 #   7. 与 nee_get_hwinfo.sh(2026.3.5) 统一：asset_status 为资产生命周期状态（由参数指定），日志文件 hwinfo_v2.log，
 #      上报地址、硬盘健康度判定规则、9~13 号字段取不到时填 UNKNOWN、mem_freq 格式、NVMe 厂商/型号/容量取法
-#   8. 网卡 SN 优先取 PCI VPD；MAC 回退时用 identity_source 区分永久和当前地址
+#   8. 网卡 SN 优先取 PCI VPD；MAC 回退时用 id_src 区分永久和当前地址
 #   9. 去掉 OS、Fan、IP 三种类型：OS 信息并入 Host 的 ext_info；IP 并入网卡的 ext_info(ipv4/ipv6/ipv6_isp，含 bond/VLAN/macvlan 上层设备)
-#  10. firmware capacity_gb pci_addr driver link_status power_on_hours life_left temperature 不再单独成列，
-#      有值时放在 ext_info 最前面(key 名不变)；上报字段为 旧 8 个 + disk_interface..asset_status + slot + host_ip..sys_version
+#  10. firmware cap_gb pci_addr driver link_status poh life_left temperature 不再单独成列，
+#      有值时放在 ext_info 最前面；上报字段为 旧 8 个 + disk_interface..asset_status + slot + host_ip..sys_version
 #  11. 去掉 BIOS 类型：厂商/版本/发布日期/Revision 并入 Host 的 ext_info(bios_vendor bios_version bios_release_date bios_revision bios_firmware_revision)
-#  12. slot 单独成列，表示物理位置：内存 DIMM 槽位、RAID/HBA 下硬盘的 Enclosure:Slot、电源位置；
+#  12. slot 单独成列，表示物理位置：内存 DIMM 槽位、RAID/HBA 下硬盘的 Enclosure:Slot；
 #      PCIe 设备(网卡/NVMe/光模块/AOC/DAC/RAID卡/GPU)填 PCIe 物理插槽号(lspci PhySlot)，取不到为空；
 #      不再输出 phy_slot，原来 slot 里的逻辑名改放 ext_info：网卡 ifname、NVMe dev、光模块 nic
 #  13. 去掉 RaidVolume(RAID 逻辑盘)、FC、IB 三种类型
@@ -54,7 +54,7 @@ if [ -z "$BASH_VERSION" ] || [ -n "$POSIXLY_CORRECT" ] || case ":$SHELLOPTS:" in
     exec /bin/bash "$0" "$@"
 fi
 
-SCRIPT_VERSION="2026.12.16"
+SCRIPT_VERSION="2026.12.17.2"
 REPORT_URL="${HWINFO_REPORT_URL:-http://121.228.177.1/o_edge_server_base_info}"
 LOG_DIR=/usr/local/op-base/log
 
@@ -140,7 +140,7 @@ fi
 
 # 防止重复运行
 if command -v flock >/dev/null 2>&1; then
-    exec 9>/tmp/.get_hwinfo.lock
+    exec 9>>/tmp/.get_hwinfo.lock || exit 1
     flock -n 9 || exit 1
 else
     n=$(ps aux | grep -v grep | grep "get_hwinfo.sh" | wc -l)
@@ -182,7 +182,7 @@ install_deps() {
     command -v ethtool   >/dev/null 2>&1 || need+=(ethtool)
     command -v lspci     >/dev/null 2>&1 || need+=(pciutils)
     command -v dmidecode >/dev/null 2>&1 || need+=(dmidecode)
-    # ipmitool 默认不装（部分老机器加载 ipmi 模块可能卡顿），需要 BMC/风扇/功耗信息时用 INSTALL_IPMITOOL=1 运行
+    # ipmitool 默认不装（部分老机器加载 ipmi 模块可能卡顿），需要 BMC 信息时用 INSTALL_IPMITOOL=1 运行
     [ "$INSTALL_IPMITOOL" = 1 ] && ! command -v ipmitool >/dev/null 2>&1 && need+=(ipmitool)
     [ ${#need[@]} -eq 0 ] && return 0
     if [ "$system" = debian ]; then
@@ -197,14 +197,14 @@ install_deps() {
 
 TIME=$(date +%Y%m%d%H%M%S)
 report_time=$(date +%F" "%T)
-mkdir -p $LOG_DIR
 logfile=$LOG_DIR/hwinfo_v2.log$(date "+%Y%m%d")
-WORKDIR=$(mktemp -d /tmp/hwInfo_XXXXXX)
+WORKDIR=$(mktemp -d /tmp/hwInfo_XXXXXX) || exit 1
 trap 'rm -rf "$WORKDIR"' EXIT
 
-# 删除90天以前的日志文件，清理旧版本遗留的临时文件
-find $LOG_DIR/ -name 'hwinfo*.log*' -mtime +90 -exec rm -f {} \; 2>/dev/null
-rm -f /tmp/memory_details_*.txt /tmp/fdisk_txt /tmp/disk.log /tmp/lshw_short.log /tmp/ipinfo.log /tmp/ipv6info.log 2>/dev/null
+if [ "$DRY_RUN" -eq 0 ]; then
+    mkdir -p "$LOG_DIR"
+    find "$LOG_DIR/" -name 'hwinfo*.log*' -mtime +90 -exec rm -f {} \; 2>/dev/null
+fi
 
 #################### 通用函数 ####################
 trim() { sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
@@ -221,10 +221,11 @@ clean() {
 # 是否为厂商未填写的占位值
 is_junk() {
     local v
-    v=$(echo "$1" | tr 'A-Z' 'a-z' | tr -d ' ._-')
+    v=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | tr -d '[:space:]._-')
+    [[ $v =~ ^(0x)?0+$ ]] && return 0
     case "$v" in
-        ""|none|null|unknown|notspecified|notavailable|notprovided|tobefilledbyoem|defaultstring|\
-        systemserialnumber|0|00000000|0000000000000000|0123456789|123456789|sernum*|serialnum*|\
+        ""|none|null|unknown|notspecified|notavailable|notprovided|notreported|tobefilled|tobefilledbyoem|defaultstring|\
+        systemserialnumber|systemproductname|systemmanufacturer|baseboardserialnumber|0123456789|123456789|sernum*|serialnum*|\
         na|nodimm|nomoduleinstalled|unspecified|empty|notsettable|n/a|\
         "<badindex>"|"<outofspec>"|unknown\(*|type1sku*|type1family|type1productconfigid|sku|family) return 0 ;;
     esac
@@ -305,7 +306,9 @@ kv() {
 dmi() {
     local v=""
     command -v dmidecode >/dev/null 2>&1 && v=$(dmidecode -s "$1" 2>/dev/null | grep -v "^#" | head -1 | trim)
-    [ -z "$v" ] && [ -n "$2" ] && [ -r /sys/class/dmi/id/$2 ] && v=$(head -1 /sys/class/dmi/id/$2 2>/dev/null | trim)
+    if [ -n "$2" ] && [ -r "/sys/class/dmi/id/$2" ] && is_junk "$v"; then
+        v=$(head -1 "/sys/class/dmi/id/$2" 2>/dev/null | trim)
+    fi
     echo "$v"
 }
 
@@ -332,14 +335,14 @@ pci_physlot() { [ -n "$1" ] && lspci -vmm -D -s "$1" 2>/dev/null | kv "PhySlot";
 # 新增字段（顺序与表字段顺序一致，追加在旧 8 个字段之后）
 EXTRA_KEYS=(disk_interface disk_form_factor disk_rpm mem_freq disk_health asset_status slot
             host_ip machine_type script_version ext_info sys_sn sys_version)
-# 以下字段只对部分类型有意义，不单独成列，有值时放进 ext_info 最前面（key 名不变）
-EXT_FIRST_KEYS=(firmware capacity_gb pci_addr driver link_status power_on_hours life_left temperature)
+# 以下字段只对部分类型有意义，不单独成列，有值时放进 ext_info 最前面
+EXT_FIRST_KEYS=(firmware cap_gb pci_addr driver link_status poh life_left temperature)
 
 # 各采集函数在调用 emit 前设置以下扩展变量，emit 之后自动清空
 reset_x() {
     X_IFACE=""; X_FORM=""; X_RPM=""; X_MEMFREQ=""; X_HEALTH=""; X_STATUS=""
     X_SLOT=""; X_FW=""; X_CAP=""; X_PCI=""; X_DRIVER=""; X_LINK=""; X_DISK_BYTES=""
-    X_POH=""; X_LIFE=""; X_TEMP=""; X_EXT=""
+    X_POH=""; X_LIFE=""; X_TEMP=""; X_ZERO=""; X_EXT=""
 }
 # 追加扩展信息到 ext_info(JSON)，空值忽略
 ext() {
@@ -352,8 +355,15 @@ declare -A CNT
 REPORT_OK=0
 REPORT_FAIL=0
 REPORT_FAIL_LIST=()
-REPORT_ID=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen)
-if ! [[ "$REPORT_ID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+# UUID 的 16 个字节直接送入 Base64URL，避免 shell 变量吞掉二进制零字节。
+compact_rid() {
+    local hex=
+    [[ $1 =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || return 1
+    hex=$(printf '%s\n' "$1" | sed 's/-//g;s/../\\x&/g')
+    printf '%b' "$hex" | base64 | tr '+/' '-_' | tr -d '=\r\n'
+}
+REPORT_ID=$(compact_rid "$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen)")
+if ! [[ "$REPORT_ID" =~ ^[a-zA-Z0-9_-]{22}$ ]]; then
     echo "无法生成硬件上报批次号" >&2
     exit 1
 fi
@@ -417,14 +427,14 @@ category_fields() {
 # Host 在所有配件之后发送，汇总不包含 Host 自身。重试沿用原 JSON 和序号。
 batch_fields() {
     local complete=true states="" counts="" cards=""
-    ext report_id "$REPORT_ID"
+    ext rid "$REPORT_ID"
     if [ "$1" != Host ]; then
         case "$1" in
             Nic) NIC_CARDS+=("$(clean "$VPD_SN")"$'\t'"$(clean "$X_SLOT")"$'\t'"$(clean "$VPD_PN")") ;;
             Optic|DAC|AOC) MODULE_COUNT=$((MODULE_COUNT + 1)) ;;
         esac
         COMPONENT_COUNT=$((COMPONENT_COUNT + 1))
-        X_EXT+=",\"component_index\":$COMPONENT_COUNT"
+        X_EXT+=",\"idx\":$COMPONENT_COUNT"
         return
     fi
     is_junk "$2" && collection_error host_sn
@@ -496,12 +506,13 @@ emit() {
     mod=$(clean "$4"); stype=$(clean "$5"); spec=$(clean "$6")
     # asset_status = 资产生命周期状态（参数指定），与 nee_get_hwinfo.sh 一致；配件故障只体现在 disk_health
     status=$ASSET_STATUS
-    # 固件/容量/PCI地址/驱动/链路状态/通电时长/剩余寿命/温度 → ext_info 最前面，空值不写
+    # 已采集的零值合并为一项，缺失的计数不推断为零。
+    [ -n "$X_ZERO" ] && ext zero "${X_ZERO#,}"
     local k fv pre=""
     for k in "${EXT_FIRST_KEYS[@]}"; do
         case $k in
-            firmware) fv=$X_FW ;; capacity_gb) fv=$X_CAP ;; pci_addr) fv=$X_PCI ;;
-            driver) fv=$X_DRIVER ;; link_status) fv=$X_LINK ;; power_on_hours) fv=$X_POH ;;
+            firmware) fv=$X_FW ;; cap_gb) fv=$X_CAP ;; pci_addr) fv=$X_PCI ;;
+            driver) fv=$X_DRIVER ;; link_status) fv=$X_LINK ;; poh) fv=$X_POH ;;
             life_left) fv=$X_LIFE ;; temperature) fv=$X_TEMP ;; *) fv="" ;;
         esac
         fv=$(clean "$fv"); [ -n "$fv" ] && pre="${pre},\"$k\":\"$fv\""
@@ -591,21 +602,20 @@ init_host_common() {
     SYS_VERSION=$(clean "$(cat /.sysver 2>/dev/null)")
     IMAGE_TYPE=$(detect_image_type)
     HOST_SN_SOURCE=dmi_serial
-    HOST_SN=$(dmi system-serial-number product_serial | trim)
+    HOST_SN=$(clean "$(dmi system-serial-number product_serial)")
     if is_junk "$HOST_SN" && [ -r /proc/device-tree/serial-number ]; then
-        HOST_SN=$(tr -d '\0' < /proc/device-tree/serial-number)
+        HOST_SN=$(clean "$(tr -d '\0' < /proc/device-tree/serial-number)")
         HOST_SN_SOURCE=device_tree
     fi
     if is_junk "$HOST_SN"; then
         HOST_SN=""
         HOST_SN_SOURCE=unavailable
     fi
-    HOST_SN=$(clean "$HOST_SN")
     HOST_IP=$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')
     [ -z "$HOST_IP" ] && HOST_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
 
-    SYS_MFT=$(dmi system-manufacturer sys_vendor)
-    SYS_MOD=$(dmi system-product-name product_name)
+    SYS_MFT=$(nz "$(dmi system-manufacturer sys_vendor)" "")
+    SYS_MOD=$(nz "$(dmi system-product-name product_name)" "")
     if echo "$SYS_MFT" | grep -Eqw "Alibaba|Baidu|Vmware|ctyun"; then
         MACHINE_TYPE=vm
     elif echo "$SYS_MFT $SYS_MOD" | grep -Eqi "VMware|QEMU|KVM|OpenStack|Xen|VirtualBox|Bochs|Alibaba Cloud|Tencent Cloud|Amazon EC2|Google Compute|Microsoft Corporation Virtual|ctyun|JDCloud|UCloud|Volcengine"; then
@@ -640,6 +650,7 @@ MTFDDAK1T9TDD-1AT1ZABYY
 declare -x -A SERVER=(
 [SA5112M4]=1U
 [SA5212M4]=2U
+[SA5212M5]=2U
 [SA5212H2]=2U
 [NF5270M3]=2U
 [ProLiant_DL380p_Gen8]=2U
@@ -678,11 +689,10 @@ declare -x -A SERVER=(
 
 #################### 硬盘 ####################
 SMART=""; SMART_ARGS=(); SMART_RC=0
-DISK_DEDUP=0
 DISK_COUNT=0
 DISK_CAPS=""
 HANDLED_DRIVERS=""
-declare -A DISK_SN_SEEN
+DISK_SERIAL_ROWS=""
 MEGACLI=/opt/MegaRAID/MegaCli/MegaCli64
 
 # 每块盘只执行一次 smartctl，后续 grep 都从缓存中取
@@ -704,71 +714,58 @@ check_smart_read() {
 # 保留旧 sn 的回退语义，同时明确区分可核对的序列号、盘符和槽位。
 disk_serial() {
     local method=$1 source=$2 value=$3 fallback_source=$4 fallback=$5
-    ext collection_method "$method"
+    ext method "$method"
     if is_junk "$value" || [[ "$value" =~ ^(0x)?0+$ ]]; then
         ext sn_raw "$value"
-        SN=$fallback; ext sn_source "$fallback_source"
+        SN=$fallback; DISK_SN_SOURCE=$fallback_source
     else
-        SN=$value; ext sn_source "$source"
+        SN=$value; DISK_SN_SOURCE=$source
     fi
+    ext sn_src "$DISK_SN_SOURCE"
 }
 # SATA 属性表取值：smart_attr <ID> <列号: 4=当前值 10=原始值>
 smart_attr() { printf '%s\n' "$SMART" | awk -v id="$1" -v c="$2" '$1==id && NF>=10 {print $c; exit}'; }
 
-# 硬盘健康度判定（移植自 nee_get_hwinfo.sh 的 check_disk_health，阈值保持一致）
-# 输入：$SMART（smartctl -a 输出）  输出：PASSED | FAILED | UNKNOWN
+# 磨损和累计计数独立上报。只有 SMART 当前健康结论才可判定通过。
 disk_health_check() {
-    local out="$SMART" v
-    [ -z "$out" ] && { echo UNKNOWN; return 0; }
-    if ! echo "$out" | grep -Eiq "Solid State|SSD|NVMe"; then
-        # HDD：CRC 错误 >100、离线不可纠正 >0、ATA 错误计数 >10 判故障
-        v=$(echo "$out" | grep -i "UDMA_CRC_Error_Count" | awk '{print $NF}')
-        [ -n "$v" ] && [ "$v" -gt 100 ] 2>/dev/null && { echo FAILED; return 0; }
-        v=$(echo "$out" | grep -i "Offline_Uncorrectable" | awk '{print $NF}')
-        [ -n "$v" ] && [ "$v" -gt 0 ] 2>/dev/null && { echo FAILED; return 0; }
-        v=$(echo "$out" | grep -i "ATA Error Count:" | awk -F":" '{print $2}' | awk '{print $1}')
-        [ -n "$v" ] && [ "$v" -gt 10 ] 2>/dev/null && { echo FAILED; return 0; }
+    [ -z "$SMART" ] && { echo UNKNOWN; return 0; }
+    # smartctl 位 3/4 表示当前失败，位 5~7 仅表示历史记录。
+    # timeout 和 shell 的执行错误退出码也会置位，不能当成磁盘故障。
+    printf '%s\n' "$SMART" | awk -v rc="$SMART_RC" '
+        BEGIN {
+            exec_error = (rc >= 124 && rc <= 127) || rc == 137 || rc == 143 || rc == 255
+            read_error = rc % 8 != 0 || exec_error
+            if (!exec_error && int(rc / 8) % 4) failed = 1
+        }
+        {
+            line = toupper($0)
+            if (line ~ /^SMART (OVERALL-HEALTH[^:]*|HEALTH STATUS):/) {
+                sub(/^[^:]+:[[:space:]]*/, "", line)
+                if (line ~ /^(FAIL(ED|ING)?|BAD|NOT OK|.*FAILURE PREDICTION THRESHOLD EXCEEDED)([[:space:]!,.]|$)/) failed = 1
+                else if (line ~ /^(PASSED|OK)[[:space:]]*$/) passed = 1
+            }
+            if (line ~ /^CRITICAL WARNING:/) {
+                sub(/^CRITICAL WARNING:[[:space:]]*/, "", line)
+                sub(/[[:space:]].*$/, "", line)
+                if (line ~ /^(0X[0-9A-F]+|[0-9]+)$/ && line !~ /^(0X)?0+$/) failed = 1
+            }
+            if ($1 ~ /^[0-9]+$/ && $9 == "FAILING_NOW") failed = 1
+        }
+        END { print failed ? "FAILED" : (passed && !read_error ? "PASSED" : "UNKNOWN") }'
+}
+
+# SATA 零值用属性 ID，其余用下方定义的短码。异常值保留原字段和原值。
+disk_counter() {
+    if [[ $3 =~ ^(0[xX])?0+$ ]]; then
+        X_ZERO="$X_ZERO,$2"
     else
-        # SSD：NVMe 已用寿命 >10% 判故障；Wear_Leveling_Count / Media_Wearout_Indicator 当前值 <90 判故障
-        # 【待确认】10% 阈值沿用 nee_get_hwinfo.sh，正常使用的 NVMe 也容易超过，是否调整见方案文档第 7 节
-        v=$(echo "$out" | grep -i "Percentage Used" | head -1 | awk -F":" '{print $2}' | sed 's/[%[:space:]]*//g')
-        if [ -n "$v" ] && [ "$v" -gt 0 ] 2>/dev/null; then
-            [ "$v" -gt 10 ] && echo FAILED || echo PASSED
-            return 0
-        fi
-        v=$(echo "$out" | grep -i "Wear_Leveling_Count" | awk '{print $4}')
-        if [ -n "$v" ] && [ "$v" -ge 0 ] 2>/dev/null; then
-            [ "$v" -ge 90 ] && echo PASSED || echo FAILED
-            return 0
-        fi
-        v=$(echo "$out" | grep -i "Media_Wearout_Indicator" | awk '{print $4}')
-        if [ -n "$v" ] && [ "$v" -ge 0 ] 2>/dev/null; then
-            [ "$v" -ge 90 ] && echo PASSED || echo FAILED
-            return 0
-        fi
+        ext "$1" "$3"
     fi
-    # 通用：重映射扇区 >0、待映射扇区 >0 判故障
-    v=$(echo "$out" | grep -i "Reallocated_Sector_Ct" | awk '{print $NF}')
-    [ -n "$v" ] && [ "$v" -gt 0 ] 2>/dev/null && { echo FAILED; return 0; }
-    v=$(echo "$out" | grep -i "Current_Pending_Sector" | awk '{print $NF}')
-    [ -n "$v" ] && [ "$v" -gt 0 ] 2>/dev/null && { echo FAILED; return 0; }
-    # SMART 总体自检结果（优先级最低）
-    v=$(echo "$out" | grep -i "SMART overall-health" | awk -F":" '{print $2}' | sed 's/^[[:space:]]*//g' | awk '{print $1}')
-    if [ -n "$v" ]; then
-        echo "$v" | grep -Eiq "PASSED|OK" && echo PASSED || echo FAILED
-        return 0
-    fi
-    # SAS 盘没有 overall-health 行，补充读取 "SMART Health Status"（nee 版本此时为 UNKNOWN）
-    v=$(echo "$out" | grep -i "^SMART Health Status:" | cut -d: -f2- | trim)
-    if [ -n "$v" ]; then
-        [ "$v" = OK ] && echo PASSED || echo FAILED
-        return 0
-    fi
-    echo UNKNOWN
 }
 
 # 从 SMART 信息中补充扩展字段
 smart_ext() {
+    X_HEALTH=$(disk_health_check)
     [ -z "$SMART" ] && return 0
     local v id
     if sm -qE '^NVMe Version|^PCI Vendor'; then X_IFACE=NVMe
@@ -780,9 +777,6 @@ smart_ext() {
     v=$(sm -E '^Rotation Rate:' | cut -d: -f2- | trim)
     if echo "$v" | grep -qi solid; then X_RPM=0; elif [ -n "$v" ]; then X_RPM=$(num "$v"); fi
     [ "$X_IFACE" = NVMe ] && X_RPM=0
-    # 健康度：PASSED / FAILED / UNKNOWN，判定规则与 nee_get_hwinfo.sh 的 check_disk_health 一致
-    v=$(disk_health_check)
-    [ "$v" != UNKNOWN ] && X_HEALTH=$v
     v=$(sm -E '^(Firmware Version|Revision):' | head -1 | cut -d: -f2- | trim); [ -n "$v" ] && X_FW=$v
     X_DISK_BYTES=$(sm -E '^(User Capacity|Total NVM Capacity|Namespace 1 Size/Capacity):' | awk -F: '
         {v=$2; sub(/^[[:space:]]+/,"",v); split(v,a,/ +/); gsub(/,/,"",a[1])
@@ -793,35 +787,32 @@ smart_ext() {
     [ -z "$v" ] && v=$(sm -E 'number of hours powered up' | awk -F= '{print int($2)}')
     [ -z "$v" ] && v=$(sm -E 'Accumulated power on time' | grep -Eo '[0-9]+:[0-9]+' | cut -d: -f1)
     X_POH=$v
-    # 温度
-    v=$(sm -E '^Temperature:' | grep -Eo '[0-9]+' | head -1)
-    [ -z "$v" ] && v=$(smart_attr 194 10 | grep -Eo '^[0-9]+')
-    [ -z "$v" ] && v=$(smart_attr 190 10 | grep -Eo '^[0-9]+')
-    [ -z "$v" ] && v=$(sm -E '^Current Drive Temperature:' | grep -Eo '[0-9]+' | head -1)
-    X_TEMP=$v
     # SSD 剩余寿命(%)
     v=$(sm -E '^Percentage Used:|Percentage used endurance indicator:' | grep -Eo '[0-9]+%' | tr -d '%' | head -1)
     if [ -n "$v" ]; then
-        X_LIFE=$((100 - v)); [ "$X_LIFE" -lt 0 ] && X_LIFE=0
+        X_LIFE=$((100 - 10#$v)); [ "$X_LIFE" -lt 0 ] && X_LIFE=0
     elif [ "$X_RPM" = 0 ]; then
         for id in 231 233 202 177 169; do
-            v=$(smart_attr $id 4 | sed 's/^0*//')
-            if [ -n "$v" ]; then [ "$v" -gt 100 ] 2>/dev/null && v=100; X_LIFE=$v; break; fi
+            v=$(smart_attr "$id" 4)
+            if [[ "$v" =~ ^[0-9]+$ ]]; then
+                X_LIFE=$((10#$v)); [ "$X_LIFE" -gt 100 ] && X_LIFE=100
+                break
+            fi
         done
         # OEM 固件（如 HPE 的 Intel SSD）没有寿命属性时，从 Device Statistics 取 "Percentage Used Endurance Indicator"
         if [ -z "$X_LIFE" ] && [ ${#SMART_ARGS[@]} -gt 0 ]; then
             v=$($TO smartctl -l devstat "${SMART_ARGS[@]}" 2>/dev/null | awk '/Percentage Used Endurance Indicator/ {print $4; exit}')
-            [ "$v" -ge 0 ] 2>/dev/null && { X_LIFE=$((100 - v)); [ "$X_LIFE" -lt 0 ] && X_LIFE=0; }
+            [[ "$v" =~ ^[0-9]+$ ]] && { X_LIFE=$((100 - 10#$v)); [ "$X_LIFE" -lt 0 ] && X_LIFE=0; }
         fi
     fi
     # 错误计数
-    ext reallocated_sectors "$(smart_attr 5 10)"
-    ext pending_sectors "$(smart_attr 197 10)"
-    ext uncorrectable "$(smart_attr 198 10)"
-    ext crc_errors "$(smart_attr 199 10)"
-    ext media_errors "$(sm -E '^Media and Data Integrity Errors:' | cut -d: -f2 | tr -d ', ')"
-    ext critical_warning "$(sm -E '^Critical Warning:' | awk '{print $NF}')"
-    ext grown_defects "$(sm -E 'Elements in grown defect list' | cut -d: -f2 | trim)"
+    disk_counter reallocated_sectors 5 "$(smart_attr 5 10)"
+    disk_counter pending_sectors 197 "$(smart_attr 197 10)"
+    disk_counter uncorrectable 198 "$(smart_attr 198 10)"
+    disk_counter crc_errors 199 "$(smart_attr 199 10)"
+    disk_counter media_errors media "$(sm -E '^Media and Data Integrity Errors:' | cut -d: -f2 | tr -d ', ')"
+    disk_counter critical_warning crit "$(sm -E '^Critical Warning:' | awk '{print $3; exit}')"
+    disk_counter grown_defects grown "$(sm -E 'Elements in grown defect list' | cut -d: -f2 | trim)"
     ext wwn "$(sm -E '^(LU WWN Device Id|Logical Unit id):' | head -1 | cut -d: -f2- | trim)"
 }
 
@@ -852,16 +843,36 @@ is_raid_volume() {
     vm="$(cat /sys/block/$1/device/vendor /sys/block/$1/device/model 2>/dev/null | tr '\n' ' ')"
     echo "$vm" | grep -Eqi 'LSI|AVAGO|BROADCOM|MegaRAID|PERC|LOGICAL VOLUME|Virtual Disk|MR9[0-9]{3}|RAID|ServeRAID|Adaptec|ASR[0-9]|Smart Array|9[0-9]{3}-[0-9]+i'
 }
+smart_disk_model() {
+    # Product 与 Add. Product Id 是两个独立字段。
+    printf '%s\n' "$SMART" | awk '
+        tolower($0) ~ /^[[:space:]]*(device model|model number|product)[[:space:]]*:/ {
+            product = (tolower($0) ~ /^[[:space:]]*product[[:space:]]*:/)
+            sub(/^[^:]*:[[:space:]]*/, ""); sub(/[[:space:]]+$/, "")
+            if (tolower($0) ~ /^(unknown|null|n\/a|0)?$/) next
+            if (!product) {model=$0; exit}
+            if (!model) model=$0
+        }
+        END {if (model) print model}'
+}
+
 guess_vendor() {
-    case "$(echo "$1" | tr 'a-z' 'A-Z')" in
+    case "$(printf '%s' "$1" | trim | tr 'a-z' 'A-Z')" in
         *SAMSUNG*|MZ*) echo SAMSUNG ;;
         *INTEL*|SSDPE*|SSDSC*) echo Intel ;;
         *SOLIDIGM*|SSDPF*) echo Solidigm ;;
-        *MICRON*|MTFD*|CT[0-9]*) echo Micron ;;
-        *KIOXIA*|*TOSHIBA*|KXG*|KCD*|KCM*) echo KIOXIA ;;
-        *WDC*|*WESTERN*) echo WDC ;;
-        *SEAGATE*) echo SEAGATE ;;
-        *HGST*|HUS*) echo HGST ;;
+        *MICRON*|CRUCIAL*|MTFD*|CT[0-9]*) echo Micron ;;
+        *KIOXIA*|KXG*|KCD*|KCM*) echo KIOXIA ;;
+        *TOSHIBA*|MG[0-9][0-9][AS]CA[0-9]*) echo TOSHIBA ;;
+        *WDC*|*WESTERN*|WUS[0-9]*|WUH[0-9]*) echo WDC ;;
+        *SEAGATE*|ST[0-9]*NM[0-9]*) echo SEAGATE ;;
+        *HGST*|HUS*|HUH[0-9]*) echo HGST ;;
+        NETAC\ *) echo Netac ;;
+        DAPUSTOR\ *) echo DapuStor ;;
+        COLORFUL\ *) echo Colorful ;;
+        DERLER\ *) echo Derler ;;
+        HP\ *) echo HP ;;
+        DELL\ *) echo Dell ;;
         *HUAWEI*|HWE*) echo HUAWEI ;;
         *MEMBLAZE*) echo Memblaze ;;
         *DERA*) echo DERA ;;
@@ -873,17 +884,52 @@ guess_vendor() {
     esac
 }
 
+# 仅处理含独立容量词的描述，保留型号内的 1T9、P5E-2TB 等编码。
+disk_model_without_specs() {
+    printf '%s\n' "$1" | awk '{
+        for (i=1;i<=NF;i++) {
+            word=toupper($i)
+            if (word ~ /^[0-9]+([.][0-9]+)?[MGT]I?B$/) {capacity=1; continue}
+            if (word ~ /^[0-9]+([.][0-9]+)?$/ && toupper($(i+1)) ~ /^[MGT]I?B$/) {capacity=1; i++; continue}
+            if (word ~ /^(SSD|HDD|SATA|SAS|NVME|SFF|LFF|U[.]2|U[.]3)$/) continue
+            model=model (model=="" ? "" : " ") $i
+        }
+        print capacity ? (model=="" ? "NULL" : model) : $0
+    }'
+}
+
 # 统一的硬盘上报出口（使用全局变量 MFT SN MOD TYPE SIZE）
 disk_emit() {
-    local key=${SN:-_}
-    if [ "$DISK_DEDUP" = 1 ] && [ -n "${DISK_SN_SEEN[$key]}" ]; then reset_x; return 0; fi
-    DISK_SN_SEEN[$key]=1
+    local normalized
+    # 只在本次采集检查真实 SN。不同槽位的冲突也要保留原行，不能静默吞掉。
+    case "$DISK_SN_SOURCE" in
+        device|slot|megacli_inquiry) ;;
+        *)
+            if ! is_junk "$SN"; then
+                case "$DISK_SERIAL_ROWS" in
+                    *$'\n'"$SN"$'\n'*) ext duplicate_sn true; collection_error disk_duplicate_sn ;;
+                    *) DISK_SERIAL_ROWS+=$'\n'"$SN"$'\n' ;;
+                esac
+            fi ;;
+    esac
+    if [ -z "$X_CAP" ]; then collection_error disk_capacity; fi
     # 厂商兜底（所有采集路径统一）：先按型号推断，再识别 HPE OEM 盘
-    # （型号 VK/MK/EK/MB/MM/EG... + 6 位数字，或固件带 HP，如 MK000480GWJPN / 4IYVHPG5）
-    if [ -z "$MFT" ] || [ "$MFT" = NULL ]; then
-        MFT=$(guess_vendor "$MOD")
-        if [ "$MFT" = NULL ]; then
-            { echo "$MOD" | grep -Eq '^(VK|MK|EK|VO|MO|EO|VR|MB|MM|EG|EH|EF)[0-9]{6}' || echo "$X_FW" | grep -q 'HP'; } && MFT=HPE
+    # 仅凭固件内出现 HP 不能确认厂商。
+    # ATA 和 NVMe 控制器编号只作最后回退，不能挡住型号识别。
+    if is_junk "$MFT" || [ "$MFT" = ATA ] || [[ "$X_IFACE" = NVMe && "$MFT" =~ ^0[xX][[:xdigit:]]{4}$ ]]; then
+        local inferred
+        inferred=$(guess_vendor "$MOD")
+        if [ "$inferred" != NULL ]; then
+            MFT=$inferred
+        elif echo "$MOD" | grep -Eq '^(VK|MK|EK|VO|MO|EO|VR|MB|MM|EG|EH|EF)[0-9]{6}'; then
+            MFT=HPE
+        fi
+    fi
+    if [[ "$MOD" =~ [0-9][[:space:]]*[mMgGtT][iI]?[bB] ]]; then
+        normalized=$(disk_model_without_specs "$MOD")
+        if [ "$normalized" != "$MOD" ]; then
+            ext model_raw "$MOD"
+            MOD=$normalized
         fi
     fi
     [ -z "$X_RPM" ] && [ "$TYPE" = SSD ] && X_RPM=0
@@ -907,9 +953,8 @@ get_diskinfo_smartctl() {
     else
         MFT=$(sm -E "Model Family" | tr -s " " | awk -F":" '{print $2}' | awk '{print $1}')
     fi
-    [ ! -n "$MFT" ] && MFT=$(sm -E "Vendor" | awk -F":" '{print $2}' | awk '{print $1}')
-    MOD=$(sm -E "Device Model" | tr -s " " | awk -F":" '{print $2}')
-    [ ! -n "$MOD" ] && MOD=$(sm -E "Product" | tr -s " " | awk -F":" '{print $2}')
+    is_junk "$MFT" && MFT=$(printf '%s\n' "$SMART" | kv Vendor | awk '{print $1}')
+    MOD=$(smart_disk_model)
     if echo "$MOD" | grep -qi "HUS"; then
         [ ! -n "$MFT" ] && MFT=HGST
     elif echo "$MOD" | grep -qi "SSDSC"; then
@@ -965,7 +1010,7 @@ get_diskinfo_sas() {
     # IRCU 按序列号关联设备，模糊匹配的结果不能直接覆盖控制器序列号。
     disk_serial ircu ircu "$SN" slot "$X_SLOT"
     if [ -n "$SN" ] && [ "$SN" = "$smart_sn" ]; then
-        smart_model=$(printf '%s\n' "$SMART" | kv "Device Model")
+        smart_model=$(smart_disk_model)
         is_junk "$smart_model" || MOD=$smart_model
     fi
     if echo $line | grep -qi SSD; then
@@ -985,10 +1030,9 @@ get_diskinfo_sas() {
                 Dell|DELL|HP|HPE|Lenovo|IBM|Huawei|HUAWEI|Inspur|INSPUR) ext oem "$fam"; fam=$gv ;;
             esac
         fi
-        # HPE OEM 盘：型号 VK/MK/EK/MB/MM/EG... + 6 位数字，固件带 HP（如 VK000480GWJPE / HPG2）
+        # HPE OEM 盘：型号 VK/MK/EK/MB/MM/EG... + 6 位数字
         if [ -z "$fam" ] || [ "$fam" = NULL ]; then
             echo "$MOD" | grep -Eq '^(VK|MK|EK|VO|MO|EO|VR|MB|MM|EG|EH|EF)[0-9]{6}' && fam=HPE
-            echo "$X_FW" | grep -q 'HP' && fam=HPE
         fi
         [ -n "$fam" ] && [ "$fam" != NULL ] && MFT=$fam
     fi
@@ -1010,9 +1054,8 @@ get_diskinfo_mega() {
     else
         MFT=$(sm -E "Model Family" | awk -F":" '{print $2}' | trim)
     fi
-    [ ! -n "$MFT" ] && MFT=$(sm -E "Vendor" | tr -s " " | awk -F":" '{print $2}' | trim)
-    MOD=$(sm -E "Device Model" | tr -s " " | awk -F":" '{print $2}')
-    [ ! -n "$MOD" ] && MOD=$(sm -E "Product" | tr -s " " | awk -F":" '{print $2}')
+    is_junk "$MFT" && MFT=$(printf '%s\n' "$SMART" | kv Vendor)
+    MOD=$(smart_disk_model)
     MEDIA=$(sm -E "Rotation Rate" | awk -F":" '{print $2}')
     disk_serial megacli_1078 smartctl "$(smart_serial)" slot "$1"
     SIZE=$(sm -E "Capacity" | grep -Eio "[0-9.]* TB|[0-9]* GB")
@@ -1047,10 +1090,6 @@ get_diskinfo_mega2() {
         MFT=SEAGATE
         MOD=$(echo $line | awk -F"," '{print $3}' | awk '{print $4}')
         SN=$(echo $line | awk -F"," '{print $3}' | awk '{print $5}')
-    elif echo $line | grep -Eqi "ST9100|ST6000"; then
-        MFT=SEAGATE
-        MOD=$(echo $line | awk -F"," '{print $3}' | awk '{print $3}' | grep -Eo "(ST9100|ST6000)[0-9A-Z-]*")
-        SN=$(echo $line | awk -F"," '{print $3}' | awk '{print $3}' | awk -F"ST" '{print $1}')
     elif echo $line | grep -iq "HGST"; then
         MFT=HGST
         MOD=$(echo $line | awk -F"," '{print $3}' | awk '{print $4}')
@@ -1073,28 +1112,52 @@ get_diskinfo_mega2() {
         MOD=$(echo $line | awk -F"," '{print $3}' | grep -Eo "SDLF1DAM[0-9A-Z-]*")
         SN=$(echo $line | awk -F"," '{print $3}' | awk -F"SDLF1DAM" '{print $1}')
     else
-        MFT=$(echo $line | awk -F"," '{print $3}' | awk '{print $4}')
-        MOD=$(echo $line | awk -F"," '{print $3}' | awk '{print $5}')
-        SN=$(echo $line | awk -F"," '{print $3}' | awk '{print $3}')
+        # SATA 为 SN+型号+固件，SAS 常为厂商+型号+固件+SN。不能按列号把固件当厂商。
+        local first second third rest
+        read -r first second third rest <<< "$inquiry"
+        SN=$first; MFT=""; MOD=""
+        if [[ "$first" = TOSHIBA && "$second" =~ ^MG[0-9][0-9][AS]CA[0-9] ]]; then
+            MFT=TOSHIBA; MOD=$second; SN=""
+            # 仅在固件有独立佐证时，从合并的固件与 SN 中取其余部分。
+            if [ -n "$X_FW" ] && [[ "$third" = "$X_FW"* ]]; then
+                SN=${third#"$X_FW"}
+                if [ -z "$SN" ] && [[ "$rest" =~ ^[A-Za-z0-9]+$ ]]; then SN=$rest; fi
+            fi
+        elif [[ "$second" =~ ^(WUS|WUH|HUH|HUS|ST|MZ7L|HFS)[0-9] ]]; then
+            MOD=$second
+        elif [[ "$first" =~ ^ST[0-9]+NM[0-9]+ ]]; then
+            MOD=$first; SN=""
+        elif [ "$second" = ATA ]; then
+            MOD=$third
+        fi
     fi
-    # 只拆明确的 Samsung SN + MZ7L 容量型号组合，不能按任意 MZ 子串截断。
+    # 固定前后两段的完整格式，避免在 SN 内遇到任意型号子串就截断。
     local samsung_pair='^(S[A-Z0-9]{13,14})(MZ7L[0-9][0-9A-Z]{3}[A-Z]{4,6}[0-9](-[0-9A-Z]+)?)$'
-    if [[ "$SN" =~ $samsung_pair ]]; then
+    local seagate_pair='^([A-Z0-9]{8})(ST[0-9]{4,5}NM[0-9]{4}(-[A-Z0-9]{6})?)$'
+    local hynix_pair='^([A-Z0-9]{17})(HFS480G3H2X069N)$'
+    if [[ "$SN" =~ $samsung_pair || "$SN" =~ $seagate_pair || "$SN" =~ $hynix_pair ]]; then
         ext sn_raw "$SN"
-        SN=${BASH_REMATCH[1]}; MOD=${BASH_REMATCH[2]}; MFT=SAMSUNG
+        SN=${BASH_REMATCH[1]}; MOD=${BASH_REMATCH[2]}
+        MFT=$(guess_vendor "$MOD")
         source=megacli_inquiry_split
     fi
     smart_sn=$(smart_serial)
-    smart_model=$(sm -iE '^(Device Model|Model Number|Product):' | head -1 | cut -d: -f2- | trim)
+    smart_model=$(smart_disk_model)
     if ! is_junk "$smart_sn" && ! [[ "$smart_sn" =~ ^(0x)?0+$ ]]; then
         SN=$smart_sn; source=smartctl
     fi
     if ! is_junk "$smart_model"; then
         MOD=$smart_model
-        if is_junk "$MFT" || [ "$MFT" = ATA ]; then MFT=$(guess_vendor "$MOD"); fi
+    fi
+    local vendor
+    vendor=$(printf '%s\n' "$SMART" | kv Vendor)
+    if ! is_junk "$vendor" && [ "$vendor" != ATA ]; then
+        MFT=$vendor
+    elif is_junk "$MFT" || [ "$MFT" = ATA ] || [ "$MFT" = "$X_FW" ]; then
+        MFT=$(guess_vendor "$MOD")
     fi
     disk_serial megacli "$source" "$SN" slot "${X_SLOT:-NULL}"
-    SIZE=$(echo $line | awk -F"," '{print $2}' | awk '{print $3" "$4}')
+    SIZE=$(printf '%s\n' "$line" | awk -F, '{sub(/^Raw Size:[[:space:]]*/,"",$2); sub(/[[:space:]]*\[.*/,"",$2); print $2}')
     [ ! -n "$MFT" ] && MFT=NULL
     [ ! -n "$MOD" ] && MOD=NULL
     disk_capacity raid "$SIZE" "$X_DISK_BYTES"
@@ -1108,8 +1171,8 @@ get_diskinfo_nvme() {
     smart_load /dev/$dev
     check_smart_read
     # 厂商/型号/容量/SN 取法与 nee_get_hwinfo.sh 一致：型号取完整 Model Number，厂商按型号识别
-    MOD=$(sm -iE "Model Number|Device Model|Product" | head -1 | awk -F":" '{print $2}' | trim)
-    [ -z "$MOD" ] && MOD=$(sm -i "Model" | head -1 | sed -e 's/.*Model[^:]*:[[:space:]]*//g' | trim)
+    MOD=$(smart_disk_model)
+    [ -z "$MOD" ] && MOD=$(printf '%s\n' "$SMART" | kv Model)
     if echo "$MOD" | grep -Eqi "^WUS|^WDS|^WD|Western Digital|WDC"; then
         MFT=WDC
     elif echo "$MOD" | grep -Eqi "CT1000|CT2000|CT960|MTFDDAK|Crucial|Micron"; then
@@ -1121,7 +1184,8 @@ get_diskinfo_nvme() {
     elif echo "$MOD" | grep -Eqi "SAMSUNG"; then
         MFT=SAMSUNG
     else
-        MFT=$(sm -iE "Model Family|Vendor" | head -1 | awk -F":" '{print $2}' | awk '{print $1}')
+        MFT=$(sm -iE '^[[:space:]]*(Model Family|Vendor)[[:space:]]*:' | awk -F: '{print $2}' | awk 'NF {print $1; exit}')
+        is_junk "$MFT" && MFT=$(sm -iE '^[[:space:]]*PCI Vendor(/Subsystem)? ID:' | awk '{print $NF; exit}')
     fi
     SIZE=$(sm -E "Total NVM Capacity|Namespace 1 Size/Capacity|User Capacity|Capacity" | head -1 | grep -Eo "[0-9]+\.?[0-9]* TB|[0-9]+\.?[0-9]* GB")
     disk_serial nvme smartctl "$(smart_serial)" device "$dev"
@@ -1178,7 +1242,7 @@ get_diskinfo_vm() {
     MOD=$(lsblk -dn -o MODEL /dev/$dev 2>/dev/null | trim); is_junk "$MOD" && MOD=NULL
     disk_capacity block "" "$(blk_bytes "$dev")"
     SN=$dev
-    ext collection_method vm_lsblk; ext sn_source device
+    ext method vm_lsblk; ext sn_src device
     # 系统盘：旧规则 vda，或根分区 / 实际所在的盘（兼容 virtio-scsi 的 sda、LVM 等）
     if [ -z "${ROOT_DISKS+x}" ]; then
         ROOT_DISKS=" $(lsblk -nso NAME,TYPE "$(findmnt -no SOURCE / 2>/dev/null)" 2>/dev/null | awk '$2=="disk"{gsub(/[^A-Za-z0-9]/,"",$1); print $1}' | tr '\n' ' ')"
@@ -1226,7 +1290,7 @@ EOF
 
 # MegaRAID 卡下的物理盘
 collect_megaraid() {
-    local controllers=$1 cnt=0 ad enc slot did pdtype raw inq media fwstate merr pfail fwlvl temp line dev t d
+    local controllers=$1 cnt=0 ad enc slot did pdtype raw inq media fwstate merr pfail fwlvl line dev t d
     local rc=0 listing=""
     local host_map_error=0
     local -a MR_HOSTS
@@ -1256,7 +1320,7 @@ collect_megaraid() {
     elif [ -x $MEGACLI ]; then
         $TO $MEGACLI -PDList -aALL -NoLog 2>/dev/null | awk '
             function out() { if(!has) return;
-                print ad "|" F["Enclosure Device ID"] "|" F["Slot Number"] "|" F["Device Id"] "|" F["PD Type"] "|" F["Raw Size"] "|" F["Inquiry Data"] "|" F["Media Type"] "|" F["Firmware state"] "|" F["Media Error Count"] "|" F["Predictive Failure Count"] "|" F["Device Firmware Level"] "|" F["Drive Temperature"];
+                print ad "|" F["Enclosure Device ID"] "|" F["Slot Number"] "|" F["Device Id"] "|" F["PD Type"] "|" F["Raw Size"] "|" F["Inquiry Data"] "|" F["Media Type"] "|" F["Firmware state"] "|" F["Media Error Count"] "|" F["Predictive Failure Count"] "|" F["Device Firmware Level"];
                 has=0; split("",F) }
             /^[ \t]*Adapter #/ { out(); ad=$0; sub(/^[ \t]*Adapter #[ \t]*/,"",ad); sub(/:.*/,"",ad); gsub(/[ \t]/,"",ad); next }
             /^[ \t]*Enclosure Device ID/ { out(); has=1 }
@@ -1264,7 +1328,7 @@ collect_megaraid() {
               gsub(/^[ \t]+|[ \t]+$/,"",k); gsub(/^[ \t]+|[ \t]+$/,"",v); gsub(/\|/," ",v); if(!(k in F)) F[k]=v }
             END { out() }' > $WORKDIR/mega_pd.txt
         rc=$(( PIPESTATUS[0] | PIPESTATUS[1] ))
-        while IFS='|' read -r -u 3 ad enc slot did pdtype raw inq media fwstate merr pfail fwlvl temp; do
+        while IFS='|' read -r -u 3 ad enc slot did pdtype raw inq media fwstate merr pfail fwlvl; do
             if [ -z "$did$inq" ]; then
                 case "$fwstate" in *Missing*|*Empty*) ;; *) collection_error disk_megacli_record ;; esac
                 continue
@@ -1293,13 +1357,12 @@ collect_megaraid() {
             smart_ext
             [ -z "$X_IFACE" ] && X_IFACE=$pdtype
             [ -z "$X_FW" ] && X_FW=$fwlvl
-            [ -z "$X_TEMP" ] && X_TEMP=$(echo "$temp" | grep -Eo '^[0-9]+')
             case "$fwstate" in *Failed*|*Offline*|*Missing*|*bad*|*Bad*) X_HEALTH=FAILED ;; esac
             [ "${pfail:-0}" -gt 0 ] 2>/dev/null && X_HEALTH=FAILED
-            [ -z "$X_HEALTH" ] && [ -n "$fwstate" ] && X_HEALTH=PASSED
             X_SLOT="${enc}:${slot}"
             ext raid_adapter "$ad"; ext device_id "$did"; ext fw_state "$fwstate"
-            ext media_error_count "$merr"; ext predictive_failure "$pfail"
+            disk_counter media_error_count me "$merr"
+            disk_counter predictive_failure pf "$pfail"
             get_diskinfo_mega2 "$line" "$inq"
             cnt=$((cnt + 1))
         done 3< $WORKDIR/mega_pd.txt
@@ -1393,14 +1456,26 @@ collect_ircu() {
                 fi
             fi
             [ -n "$d" ] && check_smart_read
-            if [ -n "$d" ] && [[ "$d" != /dev/* ]] && [ -n "$sn" ] && [ "$sn" = "$(smart_serial)" ]; then
-                handled_disks="$handled_disks $d"
+            if [ -n "$d" ]; then
+                if ! is_junk "$sn" && [ "$sn" = "$(smart_serial)" ]; then
+                    if [[ "$d" = /dev/sg[0-9]* ]]; then
+                        # 同一 SCSI 设备可同时由 sg 和 sd 访问。
+                        local block_path
+                        for block_path in "/sys/class/scsi_generic/${d##*/}/device/block/"*; do
+                            [ -e "$block_path" ] && handled_disks="$handled_disks ${block_path##*/}"
+                        done
+                    elif [[ "$d" != /dev/* ]]; then
+                        handled_disks="$handled_disks $d"
+                    fi
+                else
+                    SMART=""; SMART_ARGS=()
+                    collection_error disk_ircu_sn_mismatch
+                fi
             fi
             smart_ext
             [ -z "$X_IFACE" ] && X_IFACE=$proto
             [ -z "$X_FW" ] && X_FW=$fw
             case "$state" in *FLD*|*Failed*|*MIS*|*Missing*) X_HEALTH=FAILED ;; esac
-            [ -z "$X_HEALTH" ] && echo "$state" | grep -Eq 'OPT|RDY|AVL|SBY|Optimal|Ready|Available|Standby' && X_HEALTH=PASSED
             X_SLOT="${enc}:${slot}"
             ext controller "$c"; ext state "$state"; ext guid "$guid"
             get_diskinfo_sas "$line"
@@ -1446,7 +1521,6 @@ collect_cciss() {
 # RAID 卡之外的盘（板载 SATA 系统盘、HBA 直通盘、无 RAID 卡机器上的盘）
 collect_remaining_disks() {
     local dev drv
-    DISK_DEDUP=1
     for dev in $(grep -Ev '^(nvme|mmcblk)' $WORKDIR/disks.txt); do
         case " $handled_disks " in *" $dev "*) continue ;; esac
         drv=$(scsi_driver_of $dev)
@@ -1455,7 +1529,6 @@ collect_remaining_disks() {
         reset_x
         get_diskinfo_smartctl $dev
     done
-    DISK_DEDUP=0
 }
 
 get_diskinfo() {
@@ -1469,8 +1542,8 @@ get_diskinfo() {
 
     pci=$(lspci -m 2>/dev/null) || collection_error disk_lspci
     mega=$(printf '%s\n' "$pci" | grep -ic MegaRAID)
-    sas2=$(printf '%s\n' "$pci" | grep -i lsi | grep -ic SAS-2)
-    sas3=$(printf '%s\n' "$pci" | grep -i lsi | grep -ic SAS-3)
+    sas2=$(printf '%s\n' "$pci" | grep -iv MegaRAID | grep -i lsi | grep -ic SAS-2)
+    sas3=$(printf '%s\n' "$pci" | grep -iv MegaRAID | grep -i lsi | grep -ic SAS-3)
     smart_array=$(printf '%s\n' "$pci" | grep -ic "Smart Array")
     if (( mega + sas2 + sas3 + smart_array == 0 )) &&
         { [ "$MACHINE_TYPE" = vm ] || echo "$pci" | grep -iE "sas|raid|sata|scsi" | grep -qEi "QEMU|Virtual|Virtio"; }; then
@@ -1490,17 +1563,18 @@ get_diskinfo() {
 get_hostinfo() {
     reset_x
     MFT=$(vendor_short "$SYS_MFT"); MFT=${MFT:-NULL}
-    # 型号、SN 按命令原样输出，不做空格替换
+    # 整机仅使用系统级标识，主板和机箱各自保留独立 SN。
     MOD=$SYS_MOD
-    [ -z "$MOD" ] && [ -r /proc/device-tree/model ] && MOD=$(tr -d '\0' < /proc/device-tree/model | trim)
+    is_junk "$MOD" && [ -r /proc/device-tree/model ] && MOD=$(tr -d '\0' < /proc/device-tree/model | trim)
+    MOD=$(nz "$MOD" NULL)
     SN=$HOST_SN
-    ext sn_source "$HOST_SN_SOURCE"
+    ext sn_src "$HOST_SN_SOURCE"
     # U 数对照表的 key 是下划线格式（如 RH2288_V3），仅查表时转换
-    SIZE=${SERVER[$(echo "$MOD" | sed 's/[[:space:]]\+/_/g')]}
+    SIZE=${SERVER[$(printf '%s\n' "$MOD" | sed -E 's/[[:space:]]+/_/g')]}
     if [ -z "$SIZE" ]; then
         # SMBIOS 2.7+ 机箱信息带高度，如 "2 U"
-        SIZE=$(command -v dmidecode >/dev/null 2>&1 && dmidecode -t 3 2>/dev/null | kv "Height" | grep -Eo '^[0-9]+')
-        [ -n "$SIZE" ] && SIZE=${SIZE}U
+        SIZE=$(command -v dmidecode >/dev/null 2>&1 && dmidecode -t 3 2>/dev/null | kv "Height" |
+            sed -nE 's/^([1-9][0-9]*)[[:space:]]*[Uu]$/\1U/p')
     fi
     [ -z "$SIZE" ] && SIZE=NULL
     TYPE=NULL
@@ -1513,9 +1587,9 @@ get_vm_hostinfo() {
     SN=$HOST_SN
     if [ -z "$SN" ] && ! is_junk "$SYS_SN"; then
         SN=$SYS_SN
-        ext sn_source system_sn
+        ext sn_src system_sn
     else
-        ext sn_source "$HOST_SN_SOURCE"
+        ext sn_src "$HOST_SN_SOURCE"
     fi
     cpu=$(lscpu | grep -i "^CPU(s):" | awk '{print $2}')
     # 内存取实际可用内存（旧规则取 dmidecode 的 Maximum Capacity，是虚拟主板最大支持容量，不是实际内存）
@@ -1527,8 +1601,8 @@ get_vm_hostinfo() {
 }
 # 整机信息/汇总写入 ext_info
 host_summary_ext() {
-    local v
-    X_CAP=$(echo "$DISK_CAPS" | awk '{s=0; for(i=1;i<=NF;i++) s+=$i; if(s>0) printf "%d", s+0.5}')
+    local v disk_total
+    disk_total=$(echo "$DISK_CAPS" | awk '{s=0; for(i=1;i<=NF;i++) s+=$i; if(s>0) printf "%d", s+0.5}')
     ext sys_manufacturer "$SYS_MFT"
     ext sys_product "$SYS_MOD"
     ext image_type "$IMAGE_TYPE"
@@ -1554,26 +1628,18 @@ host_summary_ext() {
     ext mem_slots "$MEM_SLOTS"
     ext mem_slots_used "$MEM_SLOTS_USED"
     ext disk_count "$DISK_COUNT"
-    ext disk_total_gb "$X_CAP"
+    ext disk_total_gb "$disk_total"
     ext gpu_count "${CNT[GPU]}"
     ext psu_count "${CNT[PSU]}"
     ext optic_count "${CNT[Optic]}"
     ext aoc_count "${CNT[AOC]}"
     ext dac_count "${CNT[DAC]}"
-    # 整机实时功耗（依赖 ipmitool + BMC 支持 DCMI）
-    if has_ipmi; then
-        ext power_watts "$($TO ipmitool dcmi power reading 2>/dev/null | kv "Instantaneous power reading" | grep -Eo '^[0-9]+')"
-    fi
     ext os "$OS_NAME"
-    ext kernel "$(uname -r)"
     # 原 OS 类型的信息并入 Host
     ext os_id "$OS_ID"
     ext os_version_id "$OS_VERSION_ID"
     ext arch "$(uname -m)"
     ext machine_id "$OS_MACHINE_ID"
-    ext boot_time "$OS_BOOT_TIME"
-    ext uptime_days "$(awk '{printf "%d", $1/86400}' /proc/uptime)"
-    ext boot_mode "$OS_BOOT_MODE"
     ext virt "$OS_VIRT"
 }
 
@@ -1598,6 +1664,27 @@ get_cpuinfo() {
         cpu_threads=$((CPU_TOTAL / cpu_sockets))
     fi
     SN=NULL
+    # CPU 按整机汇总。只有单路可用一条 SN 标识，多路按 DMI 插槽记录。
+    local cpu_status cpu_slot cpu_sn cpu_n=0 serials="" source=unavailable
+    if [ "$MACHINE_TYPE" = physical ]; then
+        while IFS='|' read -r cpu_status cpu_slot cpu_sn; do
+            [[ "$cpu_status" = Populated* ]] || continue
+            cpu_n=$((cpu_n + 1))
+            is_junk "$cpu_sn" && continue
+            serials+="${serials:+,}${cpu_slot:-$cpu_n}=$cpu_sn"
+            SN=$cpu_sn
+        done < <(dmi_blocks 4 "Status" "Socket Designation" "Serial Number")
+        if [ "$cpu_sockets" = 1 ] && [ "$cpu_n" = 1 ] && [ -n "$serials" ]; then
+            source=dmi_serial
+        else
+            SN=NULL
+            if [ -n "$serials" ]; then
+                ext socket_serials "$serials"
+                source=per_socket
+            fi
+        fi
+    fi
+    ext sn_src "$source"
     v=$(echo "$lc" | kv "Core(s) per socket"); [ "$v" -gt 0 ] 2>/dev/null || v=$(echo "$lc" | kv "Core(s) per cluster")
     CPU_CORES=""
     if [[ $v =~ ^[1-9][0-9]*$ ]] && [ -n "$cpu_sockets" ]; then
@@ -1605,17 +1692,13 @@ get_cpuinfo() {
     fi
     CPU_SOCKETS=$cpu_sockets; CPU_MODEL=$MOD
     X_FW=$(grep -m1 '^microcode' /proc/cpuinfo 2>/dev/null | awk -F: '{print $2}' | trim)
-    ext cores_per_socket "$v"
-    ext threads_per_core "$(echo "$lc" | kv "Thread(s) per core")"
+    ext cps "$v"
+    ext tpc "$(echo "$lc" | kv "Thread(s) per core")"
     ext total_cores "$CPU_CORES"
     ext total_threads "$CPU_TOTAL"
     ext architecture "$(echo "$lc" | kv "Architecture")"
-    ext max_mhz "$(echo "$lc" | kv "CPU max MHz" | awk '{printf "%d", $1}')"
     ext base_speed "$(dmi_blocks 4 "Current Speed" | grep -Eo '^[0-9]+ MHz' | head -1)"
-    ext l3_cache "$(echo "$lc" | kv "L3 cache")"
-    ext numa_nodes "$(echo "$lc" | kv "NUMA node(s)")"
     ext virtualization "$(echo "$lc" | kv "Virtualization")"
-    ext stepping "$(echo "$lc" | kv "Stepping")"
     # 规格：每路核数（旧规则为每路线程数，开超线程时比实际核数大一倍）；取不到核数时沿用每路线程数
     if [ "$v" -gt 0 ] 2>/dev/null; then
         spec="${v}C"
@@ -1659,14 +1742,14 @@ get_memoryinfo() {
         esac
         MFT=$(vendor_short "$mft"); MFT=${MFT:-NULL}
         SN=$(echo "$sn" | trim)
-        MOD=$(echo "$pn" | trim)
+        MOD=$(nz "$(printf '%s\n' "$pn" | trim)" NULL)
         if is_junk "$SN"; then
             SN=""; source=unavailable
         else
             source=dmi_serial
         fi
-        ext sn_source "$source"
-        ext identity_source "$source"
+        ext sn_src "$source"
+        # 普通内存 id_src 继承 sn_src，汇总记录显式标记 aggregate。
         # 格式与 nee_get_hwinfo.sh 一致：去空格保留单位（2133MT/s、2133MHz），纯数字补 MHz
         X_MEMFREQ=$(echo "$speed" | tr -d "[:space:]"); is_junk "$X_MEMFREQ" && X_MEMFREQ=""
         [[ "$X_MEMFREQ" =~ ^[0-9]+$ ]] && X_MEMFREQ="${X_MEMFREQ}MHz"
@@ -1676,7 +1759,7 @@ get_memoryinfo() {
         [ "${X_CAP%%.*}" -ge 0 ] 2>/dev/null && MEM_INSTALLED_GB=$((MEM_INSTALLED_GB + ${X_CAP%%.*}))
         ext bank_locator "$bank"
         ext type_detail "$tdetail"
-        ext configured_speed "$(num "${cms:-$ccs}")"
+        ext cfg_speed "$(num "${cms:-$ccs}")"
         ext rank "$rank"
         ext form_factor "$ff"
         ext voltage "$volt"
@@ -1690,8 +1773,8 @@ get_memoryinfo() {
         X_CAP=$SIZE; X_SLOT=onboard
         ext source meminfo
         ext aggregate true
-        ext sn_source unavailable
-        ext identity_source aggregate
+        ext sn_src unavailable
+        ext id_src aggregate
         emit Memory NULL "" NULL NULL "${SIZE}GB"
     fi
 }
@@ -1714,7 +1797,8 @@ nic_vpd() {
     done < <($TO lspci -vv -s "$1" 2>/dev/null | awk '
         /Vital Product Data/ { f=1; next }
         f && (/Capabilities:/ || /Kernel driver/ || /^[ \t]*End[ \t]*$/) { exit }
-        f && /Product Name:/ { v=$0; sub(/.*Product Name:[ \t]*/,"",v); gsub(/[ \t]+$/,"",v); print "NAME|" v; next }
+        # PCI VPD 的产品名可能包含连续 0xff 填充，不能直接写入 UTF-8 JSON。
+        f && /Product Name:/ { v=$0; sub(/.*Product Name:[ \t]*/,"",v); gsub(/[^ -~]+/," ",v); gsub(/ +/," ",v); gsub(/^ +| +$/,"",v); print "NAME|" v; next }
         f && match($0, /\[(SN|PN|EC|MN)\]/) { k=substr($0,RSTART+1,2); v=$0; sub(/^[^:]*:[ \t]*/,"",v); gsub(/[ \t]+$/,"",v); print k "|" v }')
     # 占位值：空、N/A、全 0、全 X、全 F 等同一字符重复
     if is_junk "$VPD_SN" || echo "$VPD_SN" | grep -Eqi '^(.)\1+$|^not ?(available|applicable)$'; then VPD_SN=""; fi
@@ -1756,6 +1840,7 @@ nic_common() {
     et=$(ethtool "$nic" 2>/dev/null)
     # 端口类型：ethtool "Supported ports: [ TP MII ]" → TP/MII（旧规则去掉所有空格保留括号，多个类型会粘成 [TPMII]）
     eth_port=$(echo "$et" | kv "Supported ports" | tr -d '[]' | awk '{$1=$1; gsub(/ /,"/"); print}')
+    is_junk "$eth_port" && eth_port=""
     # 只读本端支持的模式。对端通告和当前协商速率不能代表本卡的最大速率。
     SPEED=$(echo "$et" | awk '
         /Supported link modes:/ { sub(/^.*Supported link modes:/,""); modes=1 }
@@ -1767,11 +1852,8 @@ nic_common() {
     X_DRIVER=$(echo "$info" | kv "driver")
     X_FW=$(echo "$info" | kv "firmware-version")
     # 部分驱动版本(如 ixgbe 5.9.x)会带上 Option ROM 版本："0x800003e2, 255.65535.255"，
-    # firmware 只保留前半段，保证不同驱动版本下取值一致；有效的 OROM 版本放 ext_info
-    case "$X_FW" in
-        *", "*) local orom=${X_FW#*, }; X_FW=${X_FW%%, *}
-                [ "$orom" != 255.65535.255 ] && ext option_rom "$orom" ;;
-    esac
+    # firmware 只保留前半段，保证不同驱动版本下取值一致。
+    X_FW=${X_FW%%, *}
     bus=$(echo "$info" | kv "bus-info")
     if ! [[ $bus =~ $pci_addr_re ]]; then
         path=$(readlink -f "/sys/class/net/$nic/device" 2>/dev/null)
@@ -1787,7 +1869,6 @@ nic_common() {
     if [ -n "$bus" ]; then
         pci=$(lspci -vmm -D -s "$bus" 2>/dev/null)
         X_SLOT=$(echo "$pci" | kv "PhySlot")
-        ext numa_node "$(cat "/sys/bus/pci/devices/$bus/numa_node" 2>/dev/null)"
     fi
     vendor=$(nic_vendor_name "$(echo "$pci" | kv Vendor)")
     [ -n "$vendor" ] || vendor=$(nic_vendor_name "$(echo "$hw" | kv vendor)")
@@ -1801,30 +1882,38 @@ nic_common() {
     NIC_MODEL=$(echo "$hw" | kv product)
     is_junk "$NIC_MODEL" && NIC_MODEL=$(nz "$pci_model" "")
     ext driver_version "$(echo "$info" | kv "version")"
-    ext current_speed "$(echo "$et" | kv "Speed" | grep -v Unknown)"
-    ext duplex "$(echo "$et" | kv "Duplex" | grep -v Unknown)"
     ext port "$(echo "$et" | kv "Port")"
     ext mtu "$(cat /sys/class/net/$nic/mtu 2>/dev/null)"
     # 优先记录出厂 MAC，驱动未提供时使用当前有效地址。
     ext mac "$eth_mac"
-    ext permanent_mac "$perm_mac"
-    ext current_mac "$cur_mac"
+    # 两个有效地址相同时仅发 mac，单侧缺失和地址不同仍保留来源。
+    if [ "$perm_mac" != "$cur_mac" ]; then
+        ext permanent_mac "$perm_mac"
+        ext current_mac "$cur_mac"
+    fi
     master=$(readlink /sys/class/net/$nic/master 2>/dev/null); ext master "${master##*/}"
     nic_ips "$nic"
     # 网卡 SN：VPD 优先，取不到用 MAC
     nic_vpd "$bus"
+    if is_junk "$NIC_MODEL"; then NIC_MODEL=$(nz "$VPD_NAME" ""); fi
+    # 仅识别明确写出额定速率的本端型号，不能根据 X722 系列名、当前链路或对端推断。
+    if [ "$SPEED" = NULL ] && [ "$NIC_VENDOR" = Intel ]; then
+        case "$NIC_MODEL" in
+            "Ethernet Connection X722 for 10GbE SFP+") SPEED=10Gb ;;
+        esac
+    fi
     if [ -n "$VPD_SN" ]; then
-        NIC_SN=$VPD_SN; ext sn_source vpd
-        ext identity_source vpd
-        ext physical_card "$VPD_SN"
-        ext physical_card_source vpd
+        NIC_SN=$VPD_SN; ext sn_src vpd
+        ext id_src vpd
+        ext card "$VPD_SN"
+        ext card_src vpd
     else
         NIC_SN=$eth_mac
-        if [ -n "$eth_mac" ]; then ext sn_source mac; else ext sn_source unavailable; fi
-        ext identity_source "$mac_source"
+        if [ -n "$eth_mac" ]; then ext sn_src mac; else ext sn_src unavailable; fi
+        ext id_src "$mac_source"
         if [ -n "$X_SLOT" ]; then
-            ext physical_card "$X_SLOT"
-            ext physical_card_source pci_slot
+            ext card "$X_SLOT"
+            ext card_src pci_slot
         fi
     fi
     ext vpd_pn "$VPD_PN"
@@ -1982,7 +2071,7 @@ get_gpuinfo() {
     done 3< $WORKDIR/gpu.txt
 }
 
-#################### 主板 / BIOS / BMC / 电源 / 操作系统 ####################
+#################### 主板 / BIOS / BMC / 操作系统 ####################
 get_boardinfo() {
     reset_x
     local mft mod sn ver
@@ -2036,92 +2125,6 @@ get_bmcinfo() {
     emit BMC "$(nz "$mft" NULL)" "$(nz "$mac" NULL)" "$(nz "$prod" NULL)" "IPMI${ver}" "$(nz "$bip" NULL)"
 }
 
-get_psuinfo() {
-    local loc name mft sn pn rev cap status ptype hot plugged
-    dmi_blocks 39 "Location" "Name" "Manufacturer" "Serial Number" "Model Part Number" "Revision" \
-        "Max Power Capacity" "Status" "Type" "Hot Replaceable" "Plugged" > $WORKDIR/psu.txt
-    while IFS='|' read -r -u 3 loc name mft sn pn rev cap status ptype hot plugged; do
-        echo "$status" | grep -qi "Not Present" && continue
-        is_junk "$sn" && is_junk "$pn" && continue
-        reset_x
-        X_SLOT=$(nz "$loc" "$name")
-        X_FW=$(nz "$rev" "")
-        case "$status" in *OK*) X_HEALTH=PASSED ;; *Critical*|*critical*|*Fail*) X_HEALTH=FAILED ;; esac
-        cap=$(echo "$cap" | grep -Eo '^[0-9]+'); [ -n "$cap" ] && cap="${cap}W" || cap=NULL
-        ext name "$name"; ext status "$status"; ext type "$ptype"; ext plugged "$plugged"
-        [ "$hot" = Yes ] && hot=HotSwap || hot=NULL
-        emit PSU "$(nz "$mft" NULL)" "$(nz "$sn" NULL)" "$(nz "$pn" NULL)" "$hot" "$cap"
-    done 3< $WORKDIR/psu.txt
-    [ -n "${CNT[PSU]}" ] && return 0
-    has_ipmi || return 0
-
-    # dmidecode 没有电源信息时（如华为服务器），先从 BMC 的 FRU 里取电源的厂商/型号/SN
-    local desc pmft pname psn ppn ppart
-    $TO ipmitool fru print 2>/dev/null | awk '
-        function out() { if(d ~ /(^|[^A-Za-z])(PS|PSU|Power)/) {
-                m = F["Product Manufacturer"]; if(m=="") m=F["Board Mfg"];
-                n = F["Product Name"];         if(n=="") n=F["Board Product"];
-                s = F["Product Serial"];       if(s=="") s=F["Board Serial"];
-                p = F["Product Part Number"];  if(p=="") p=F["Board Part Number"];
-                print d "|" m "|" n "|" s "|" p }
-            d=""; split("",F) }
-        /^FRU Device Description/ { out(); d=substr($0,index($0,":")+1); gsub(/^[ \t]+|[ \t]+$/,"",d); next }
-        { i=index($0,":"); if(!i) next; k=substr($0,1,i-1); v=substr($0,i+1); gsub(/^[ \t]+|[ \t]+$/,"",k); gsub(/^[ \t]+|[ \t]+$/,"",v); gsub(/\|/," ",v); F[k]=v }
-        END { out() }' > $WORKDIR/psu_fru.txt
-
-    # BMC 传感器里每块电源的状态和实时功率（如华为 PS1 Status / Power1），按编号排序后与 FRU 电源按顺序对应；
-    # FRU 电源数量和传感器编号数量不一致时不对应，避免张冠李戴
-    local i k v n=0 fru_n=0 idx
-    local -a ps_order
-    declare -A ps_st ps_pw
-    $TO ipmitool sdr elist 2>/dev/null | awk -F'|' '
-        { n=$1; gsub(/^[ \t]+|[ \t]+$/,"",n); st=$3; gsub(/[ \t]/,"",st); r=$5; gsub(/^[ \t]+|[ \t]+$/,"",r)
-          u=toupper(n)
-          if (!match(u, /^(POWER SUPPLY|PSU|PS|PWR|POWER)[ _]?[0-9]+/)) next
-          id=substr(u,RSTART,RLENGTH); gsub(/[^0-9]/,"",id); id+=0
-          if (r ~ /Watts/) { if (!(id in W)) { W[id]=1; print id "|w|" (r+0) } }
-          else if (u ~ /STATUS/ && u !~ /FAN/ && st != "ns") print id "|s|" st }' > $WORKDIR/psu_sdr_idx.txt
-    while IFS='|' read -r i k v; do
-        [ "$k" = s ] && ps_st[$i]=$v
-        [ "$k" = w ] && ps_pw[$i]=$v
-    done < $WORKDIR/psu_sdr_idx.txt
-    ps_order=( $(cut -d'|' -f1 $WORKDIR/psu_sdr_idx.txt | sort -n -u) )
-    while IFS='|' read -r -u 3 desc pmft pname psn ppn; do
-        is_junk "$psn" && is_junk "$pname" && continue
-        fru_n=$((fru_n + 1))
-    done 3< $WORKDIR/psu_fru.txt
-    [ "$fru_n" -ne "${#ps_order[@]}" ] && ps_order=()
-    while IFS='|' read -r -u 3 desc pmft pname psn ppn; do
-        is_junk "$psn" && is_junk "$pname" && continue
-        reset_x
-        X_SLOT=$desc
-        ext source fru; ext name "$pname"
-        idx=${ps_order[$n]}; n=$((n + 1))
-        if [ -n "$idx" ]; then
-            case "${ps_st[$idx]}" in ok) X_HEALTH=PASSED ;; "") ;; *) X_HEALTH=FAILED ;; esac
-            ext sensor_no "$idx"; ext sensor_status "${ps_st[$idx]}"; ext power_w "${ps_pw[$idx]}"
-        fi
-        ppart=$(echo "$pname" | grep -Eo '[0-9]+ ?W' | head -1 | tr -d ' ')
-        case "$(echo "$pmft" | tr 'a-z' 'A-Z')" in HUAWE|HUAWEI*) pmft=Huawei ;; esac
-        emit PSU "$(nz "$pmft" NULL)" "$(nz "$psn" NULL)" "$(nz "${ppn:-$pname}" NULL)" NULL "$(nz "$ppart" NULL)"
-    done 3< $WORKDIR/psu_fru.txt
-    [ -n "${CNT[PSU]}" ] && return 0
-
-    # FRU 也没有时，用电源传感器兜底（只有在位/状态，没有 SN）
-    local sname sid sstatus sent sread
-    $TO ipmitool sdr type "Power Supply" 2>/dev/null > $WORKDIR/psu_sdr.txt
-    while IFS='|' read -r -u 3 sname sid sstatus sent sread; do
-        sname=$(echo "$sname" | trim); sstatus=$(echo "$sstatus" | trim); sread=$(echo "$sread" | trim)
-        [ "$sstatus" = ns ] && continue
-        echo "$sread" | grep -qi "absent" && continue
-        reset_x
-        X_SLOT=$sname
-        case "$sstatus" in ok) X_HEALTH=PASSED ;; *) X_HEALTH=FAILED ;; esac
-        ext source sdr; ext reading "$sread"
-        emit PSU NULL "$sname" NULL "$sstatus" NULL
-    done 3< $WORKDIR/psu_sdr.txt
-}
-
 # IPMI 厂商编号(IANA) → 厂商名，ipmitool 不认识时会显示 "Unknown (0x7DB)"
 iana_vendor() {
     local id; id=$(echo "$1" | grep -Eo '0x[0-9A-Fa-f]+' | head -1)
@@ -2135,21 +2138,89 @@ iana_vendor() {
     esac
 }
 
-# 操作系统信息：不单独上报，供 Host 的 ext_info 使用（OS_NAME OS_ID OS_VERSION_ID OS_MACHINE_ID OS_BOOT_TIME OS_BOOT_MODE OS_VIRT）
+# 操作系统信息：不单独上报，供 Host 的 ext_info 使用（OS_NAME OS_ID OS_VERSION_ID OS_MACHINE_ID OS_VIRT）
 get_osinfo() {
-    local btime
     osr() { [ -r /etc/os-release ] && awk -v k="$1" 'index($0,k"=")==1 { v=substr($0,length(k)+2); gsub(/^"|"$/,"",v); print v; exit }' /etc/os-release; }
     OS_ID=$(osr ID); OS_NAME=$(osr PRETTY_NAME); OS_VERSION_ID=$(osr VERSION_ID)
     [ -z "$OS_NAME" ] && [ -r /etc/redhat-release ] && OS_NAME=$(cat /etc/redhat-release)
     [ -z "$OS_NAME" ] && [ -r /etc/debian_version ] && OS_NAME="Debian $(cat /etc/debian_version)"
     [ -z "$OS_ID" ] && OS_ID=$system
     OS_MACHINE_ID=$(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null)
-    btime=$(awk '/^btime/{print $2}' /proc/stat)
-    OS_BOOT_TIME=$(date -d @$btime '+%F %T' 2>/dev/null)
-    OS_BOOT_MODE=$([ -d /sys/firmware/efi ] && echo UEFI || echo Legacy)
     OS_VIRT=""
     command -v systemd-detect-virt >/dev/null 2>&1 && OS_VIRT=$(systemd-detect-virt 2>/dev/null)
     return 0
+}
+
+#################### 电源 ####################
+get_psuinfo() {
+    local TO="$TO"
+    [ "$TO" != "timeout 60" ] || TO="timeout 10"
+    local loc name mft sn pn rev cap status ptype hot plugged
+    dmi_blocks 39 "Location" "Name" "Manufacturer" "Serial Number" "Model Part Number" "Revision" \
+        "Max Power Capacity" "Status" "Type" "Hot Replaceable" "Plugged" > "$WORKDIR/psu.txt"
+    while IFS='|' read -r -u 3 loc name mft sn pn rev cap status ptype hot plugged; do
+        echo "$status" | grep -qi "Not Present" && continue
+        is_junk "$sn" && is_junk "$pn" && continue
+        reset_x
+        X_SLOT=$(nz "$loc" "$name")
+        X_FW=$(nz "$rev" "")
+        case "$status" in *OK*) X_HEALTH=PASSED ;; *Critical*|*critical*|*Fail*) X_HEALTH=FAILED ;; esac
+        cap=$(echo "$cap" | grep -Eo '^[0-9]+'); [ -n "$cap" ] && cap="${cap}W" || cap=NULL
+        ext source dmi; ext name "$name"; ext status "$status"; ext type "$ptype"; ext plugged "$plugged"
+        [ "$hot" = Yes ] && hot=HotSwap || hot=NULL
+        emit PSU "$(nz "$mft" NULL)" "$(nz "$sn" "")" "$(nz "$pn" NULL)" "$hot" "$cap"
+    done 3< "$WORKDIR/psu.txt"
+    [ -n "${CNT[PSU]}" ] && return 0
+    has_ipmi || return 0
+
+    # dmidecode 没有电源信息时（如华为服务器），先从 BMC 的 FRU 里取电源的厂商/型号/SN
+    local desc pmft pname psn ppn ppart
+    $TO ipmitool fru print 2>/dev/null | awk '
+        function out() { if(toupper(d) ~ /(^|[^A-Z])(PSU?|POWER[ _-]*SUPPLY|POWER[ _-]*[0-9]+)([^A-Z]|$)/) {
+                m = F["Product Manufacturer"]; if(m=="") m=F["Board Mfg"];
+                n = F["Product Name"];         if(n=="") n=F["Board Product"];
+                s = F["Product Serial"];       if(s=="") s=F["Board Serial"];
+                p = F["Product Part Number"];  if(p=="") p=F["Board Part Number"];
+                print d "|" m "|" n "|" s "|" p }
+            d=""; split("",F) }
+        /^FRU Device Description/ { out(); d=substr($0,index($0,":")+1); gsub(/^[ \t]+|[ \t]+$/,"",d); next }
+        { i=index($0,":"); if(!i) next; k=substr($0,1,i-1); v=substr($0,i+1); gsub(/^[ \t]+|[ \t]+$/,"",k); gsub(/^[ \t]+|[ \t]+$/,"",v); gsub(/\|/," ",v); F[k]=v }
+        END { out() }' > "$WORKDIR/psu_fru.txt"
+
+    while IFS='|' read -r -u 3 desc pmft pname psn ppn; do
+        is_junk "$psn" && is_junk "$pname" && is_junk "$ppn" && continue
+        reset_x
+        X_SLOT=$desc
+        ext source fru; ext name "$pname"
+        ppart=$(printf '%s\n' "$pname" | grep -Eio '[0-9]+ ?W\b' | head -1 | tr -d ' ' | tr w W)
+        case "$(echo "$pmft" | tr 'a-z' 'A-Z')" in HUAWE|HUAWEI*) pmft=Huawei ;; esac
+        is_junk "$ppn" && ppn=$pname
+        emit PSU "$(nz "$pmft" NULL)" "$(nz "$psn" "")" "$(nz "$ppn" NULL)" NULL "$(nz "$ppart" NULL)"
+    done 3< "$WORKDIR/psu_fru.txt"
+    [ -n "${CNT[PSU]}" ] && return 0
+
+    # FRU 也没有时，用电源传感器兜底（只有在位/状态，没有 SN）
+    local sname sid sstatus sent sread key seen=""
+    $TO ipmitool sdr type "Power Supply" 2>/dev/null > "$WORKDIR/psu_sdr.txt"
+    while IFS='|' read -r -u 3 sname sid sstatus sent sread; do
+        sname=$(echo "$sname" | trim); sstatus=$(echo "$sstatus" | trim); sread=$(echo "$sread" | trim)
+        [ "$sstatus" = ns ] && continue
+        [[ "$sname" =~ ^(PSU?|Power[[:space:]]Supply|PWR)[[:space:]_-]*[0-9]+([[:space:]_-]+(Status|Presence))?$ ]] || continue
+        [[ "$sread" =~ [Aa]bsent|[Nn]ot[[:space:]]+[Pp]resent ]] && continue
+        [[ "$sread" =~ [Pp]resence[[:space:]]+detected|[Pp]resent|[Ff]ailure[[:space:]]+detected ]] || continue
+        key=$(echo "$sname" | grep -Eo '[0-9]+' | head -1)
+        [[ " $seen " == *" $key "* ]] && continue
+        seen+=" $key"
+        reset_x
+        X_SLOT=$sname
+        if [[ "$sread" =~ [Ff]ailure[[:space:]]+detected ]] || [[ "$sstatus" =~ ^(cr|nr)$ ]]; then
+            X_HEALTH=FAILED
+        elif [ "$sstatus" = ok ]; then
+            X_HEALTH=PASSED
+        fi
+        ext source sdr; ext reading "$sread"
+        emit PSU NULL "" NULL "$sstatus" NULL
+    done 3< "$WORKDIR/psu_sdr.txt"
 }
 
 #################### BMC / 端口模块 ####################
@@ -2247,7 +2318,7 @@ get_opticinfo() {
         br=$(echo "$m" | kv "BR, Nominal")
         MFT=$(echo "$m" | kv "Vendor name")
         SN=$(echo "$m" | kv "Vendor SN")
-        if is_junk "$SN"; then ext sn_source unavailable; else ext sn_source eeprom; fi
+        if is_junk "$SN"; then ext sn_src unavailable; else ext sn_src eeprom; fi
         MOD=$(echo "$m" | kv "Vendor PN")
         X_FW=$(echo "$m" | kv "Vendor rev")
         X_LINK=$(cat /sys/class/net/$nic/operstate 2>/dev/null)
@@ -2255,11 +2326,11 @@ get_opticinfo() {
         echo "$v" | grep -Eq '^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9]$' && X_PCI=$v
         # slot = 所在网卡的物理插槽（PCIe PhySlot）；所在网口见 ext_info.nic
         X_SLOT=$(pci_physlot "$X_PCI")
-        X_TEMP=$(echo "$m" | kv "Module temperature" | grep -Eo '^-?[0-9]+')
+        local module_temp=$(echo "$m" | kv "Module temperature" | grep -Eo '^-?[0-9]+')
         # DDM 无效判断：很多 DAC/AOC 线缆不支持 DDM，读出来全是 0xFFFF（电压 6.5535V、偏置 131.07mA），此时不判告警
         local ddm=1
         if echo "$m" | kv "Module voltage" | grep -q '^6\.553' || echo "$m" | grep -v threshold | grep -Eq 'bias current[^:]*:[[:space:]]*131\.07'; then
-            ddm=0; X_TEMP=""
+            ddm=0
         fi
         # DDM 告警：出现 alarm On 视为异常（如收光过低、温度过高）
         alarms=$(echo "$m" | grep -Ei '(alarm|warning)[[:space:]]*:[[:space:]]*On' | awk -F: '{print $1}' | trim | paste -sd';' -)
@@ -2267,7 +2338,7 @@ get_opticinfo() {
             ext ddm unsupported
         elif echo "$alarms" | grep -qi alarm; then
             X_HEALTH=FAILED
-        elif [ -n "$X_TEMP" ] || echo "$m" | grep -qi 'alarm'; then
+        elif [ -n "$module_temp" ] || echo "$m" | grep -qi 'alarm'; then
             X_HEALTH=PASSED
         fi
         ext nic "$nic"
@@ -2279,11 +2350,6 @@ get_opticinfo() {
         ext vendor_oui "$(echo "$m" | kv "Vendor OUI")"
         ext date_code "$(echo "$m" | kv "Date code")"
         if [ $ddm -eq 1 ]; then
-            ext voltage "$(echo "$m" | kv "Module voltage")"
-            # 发光/收光功率(dBm)、偏置电流(mA)，QSFP 多通道用逗号分隔；排除告警阈值行
-            ext tx_power_dbm "$(echo "$m" | grep -v threshold | grep -E 'Laser output power|Transmit avg optical power' | grep -Eo '(-?inf|[-0-9.]+) dBm' | awk '{print $1}' | paste -sd, -)"
-            ext rx_power_dbm "$(echo "$m" | grep -v threshold | grep -E 'Receiver signal average optical power|Rcvr signal avg optical power' | grep -Eo '(-?inf|[-0-9.]+) dBm' | awk '{print $1}' | paste -sd, -)"
-            ext bias_ma "$(echo "$m" | grep -v threshold | grep -E 'Laser bias current|Laser tx bias current' | grep -Eo '[0-9.]+ mA' | awk '{print $1}' | paste -sd, -)"
             ext alarms "$alarms"
         fi
         ext cable_type "$ctype"
@@ -2298,7 +2364,7 @@ get_opticinfo() {
 #     主表 —— 列固定为上报的全部字段，顺序与表 o_edge_server_base_info_v2 / 日志一致
 #             (report_time host htype manuf sn model stype spec + EXTRA_KEYS)，所有类型列完全相同，方便横向对比；
 #             第 1 行表头为字段英文名（= JSON key），第 2 行为中文说明；UNKNOWN/NULL 灰色，FAILED 红色
-#     ext_info 明细 —— 紧跟在主表后，把 ext_info 的 JSON 按 key 拆成列，行与主表一一对应（首列为 sn 便于对照；firmware/capacity_gb 等也在其中）
+#     ext_info 明细 —— 紧跟在主表后，把 ext_info 的 JSON 按 key 拆成列，行与主表一一对应（首列为 sn 便于对照；firmware/cap_gb 等也在其中）
 write_xls() {
     local rows=$WORKDIR/xls_rows.tsv dir file
     [ -s "$rows" ] || return 0
@@ -2322,8 +2388,8 @@ write_xls() {
         nc=split("report_time host htype manuf sn model stype spec " ekeys, K, " ")
         split("report_time=采集时间,host=主机名,htype=硬件类型,manuf=厂商,sn=SN,model=型号,stype=子类型,spec=规格," \
               "disk_interface=接口,disk_form_factor=尺寸,disk_rpm=转速,mem_freq=内存频率,disk_health=健康度," \
-              "asset_status=资产状态,slot=槽位,firmware=固件,capacity_gb=容量(GB),pci_addr=PCI地址,driver=驱动," \
-              "link_status=链路状态,power_on_hours=通电时长(h),life_left=剩余寿命(%),temperature=温度(℃)," \
+              "asset_status=资产状态,slot=槽位,firmware=固件,cap_gb=容量(GB),pci_addr=PCI地址,driver=驱动," \
+              "link_status=链路状态,poh=通电时长(h),life_left=剩余寿命(%),temperature=温度(℃)," \
               "host_ip=主机IP,machine_type=机器类型,script_version=脚本版本,ext_info=扩展信息(明细见下方)," \
               "sys_sn=业务SN,sys_version=系统版本", LB, ",")
         for (i in LB) { p=index(LB[i],"="); CN[substr(LB[i],1,p-1)]=substr(LB[i],p+1) }
@@ -2433,9 +2499,9 @@ for k in "${!CNT[@]}"; do summary+="$k=${CNT[$k]} "; done
 if [ "$DRY_RUN" -eq 1 ]; then
     # 调试模式：标准输出只保留 JSON，汇总信息和 Excel 路径打到 stderr
     echo "done: machine_type=$MACHINE_TYPE sys_sn=$SYS_SN sys_version=$SYS_VERSION asset_status=$ASSET_STATUS $summary" >&2
-    write_xls
+    if [ "$HWINFO_JSON_ONLY" != 1 ]; then write_xls; fi
 else
-    echo "done: report_id=$REPORT_ID machine_type=$MACHINE_TYPE sys_sn=$SYS_SN sys_version=$SYS_VERSION asset_status=$ASSET_STATUS $summary"
+    echo "done: rid=$REPORT_ID machine_type=$MACHINE_TYPE sys_sn=$SYS_SN sys_version=$SYS_VERSION asset_status=$ASSET_STATUS $summary"
     echo "report: url=$REPORT_URL total=$((REPORT_OK + REPORT_FAIL)) ok=$REPORT_OK fail=$REPORT_FAIL"
     if [ "$REPORT_FAIL" -gt 0 ]; then
         echo "上报失败明细（原始 JSON 见 ${logfile}.fail）:"
