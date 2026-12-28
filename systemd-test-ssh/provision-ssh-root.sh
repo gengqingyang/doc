@@ -27,7 +27,7 @@ SSHD_DROPIN="${SSHD_DROPIN_DIR}/99-provision-root.conf"
 
 # ----- 可配置项（环境变量覆盖）-----
 ROOT_AUTHORIZED_KEY="${ROOT_AUTHORIZED_KEY:-}"
-ALLOW_PASSWORD_AUTH="${ALLOW_PASSWORD_AUTH:-0}"
+ALLOW_PASSWORD_AUTH="${ALLOW_PASSWORD_AUTH:-1}"
 ROOT_PASSWORD="${ROOT_PASSWORD:-}"
 
 log() { echo "[$(date '+%F %T')] $*"; }

@@ -1,0 +1,12 @@
+[Unit]
+Description=Run test-ssh writer every 30 minutes
+
+[Timer]
+# At minute 00 and 30 of every hour, in the host's local timezone.
+OnCalendar=*:0/30
+Persistent=true
+AccuracySec=1s
+Unit=test-ssh.service
+
+[Install]
+WantedBy=timers.target
